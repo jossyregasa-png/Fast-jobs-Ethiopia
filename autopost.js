@@ -2,23 +2,54 @@ const fs = require("fs");
 
 const PAGE_ID = process.env.FB_PAGE_ID;
 const ACCESS_TOKEN = process.env.FB_ACCESS_TOKEN;
+const FASTCV_URL = "https://netlify.app";
 
-// Maddawwan Beeksisa Hojii Itoophiyaa Hunda (Direct RSS + Google News Search RSS for Non-RSS Sites)
+// 1. Maddawwan Beeksisa Hojii Itoophiyaa Hunda (Osoo Hojii Kamiyyuu Hin Hambisin)
 const RSS_FEEDS = [
-  // 1. Direct Ethiopian Job Feeds
   "https://etcareers.com",
   "https://ethiojobs.net",
   "https://ezega.com",
   "https://unjobs.org",
   "https://reliefweb.int",
-
-  // 2. Google News RSS Aggregator (Afriwork, Palm Jobs, Dereja, GeezJobs, Effoysira, HahuJobs & Banks)
   "https://google.com",
   "https://google.com",
   "https://google.com"
 ];
 
 const HISTORY_FILE = "posted.json";
+
+// 2. Calaltuu Guyyaa Xumuraa (Beeksisa Yeroon Isaa Darbe Ittisuuf)
+function isExpired(pubDateStr, fullText) {
+  const now = new Date();
+
+  // Yoo beeksisichi guyyoota 10 dura maxxanfame akka yeroon isaa darbeetti lakkaa'ee dhiisa
+  if (pubDateStr) {
+    const pubDate = new Date(pubDateStr);
+    if (!isNaN(pubDate)) {
+      const ageInDays = (now - pubDate) / (1000 * 60 * 60 * 24);
+      if (ageInDays > 10) return true;
+    }
+  }
+
+  // Barreeffama keessaa guyyaa xumuraa (Deadline / Closing Date) dubbisee guyyaa har'aa waliin madaala
+  const cleanText = fullText.replace(/(\d+)(st|nd|rd|th)/gi, "$1");
+  const deadlineMatch = cleanText.match(
+    /(?:deadline|closing date|apply before|due date|last date)[:\s-]*([A-Za-z0-9,\s\/-]{6,25})/i
+  );
+
+  if (deadlineMatch) {
+    const parsedDeadline = new Date(deadlineMatch[1].trim());
+    if (!isNaN(parsedDeadline)) {
+      parsedDeadline.setHours(23, 59, 59, 999);
+      if (parsedDeadline < now) return true; // Guyyaan xumuraa darbeera!
+    }
+  }
+
+  // Jechoota beeksisichi cufamuu isaa agarsiisan yoo qabaate
+  if (/\b(closed|expired|filled)\b/i.test(fullText)) return true;
+
+  return false;
+}
 
 async function run() {
   let posted = [];
@@ -35,28 +66,47 @@ async function run() {
   for (const feedUrl of RSS_FEEDS) {
     try {
       const res = await fetch(feedUrl, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; EthioJobAggregator/2.0)" }
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; EthioJobAggregator/3.0)" }
       });
       if (!res.ok) continue;
 
       const xml = await res.text();
-      // Madda tokkoon beeksisa haaraa hanga 5 sakatta'a
-      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 5);
+      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
 
       for (const match of items) {
         const item = match[1];
         const titleMatch = item.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/);
         const linkMatch = item.match(/<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/link>/);
+        const dateMatch = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+        const descMatch = item.match(/<description>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/description>/);
 
         let title = titleMatch ? titleMatch[1].replace(/<[^>]*>/g, "").trim() : "";
         let link = linkMatch ? linkMatch[1].trim() : "";
+        let pubDate = dateMatch ? dateMatch[1].trim() : "";
+        let desc = descMatch ? descMatch[1].replace(/<[^>]*>/g, " ").trim() : "";
 
-        // Decode basic HTML entities in title
         title = title.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
         if (!title || !link || posted.includes(link)) continue;
 
-        const message = `📢 NEW VACANCY IN ETHIOPIA:\n\n💼 ${title}\n\n🔗 Apply & Full Details: ${link}\n\n📄 Gita hojii kanaaf CV fi Application Letter (ATS-Approved) Afaan Oromoo, Amaaraa fi Ingiliziidhaan daqiiqaa 1 keessatti qopheeffachuuf:\n👉 https://netlify.app`;
+        // Yoo yeroon isaa darbeera ta'e maxxansuu dhiisee bira darba
+        if (isExpired(pubDate, title + " " + desc)) {
+          console.log("⏭️ Yeroon isaa waan darbeef bira darbeera:", title);
+          posted.push(link);
+          continue;
+        }
+
+        // 3. Bifa Maxxansaa (Liinkii FastCV Dhuma Irratti Kan Kaa'u)
+        const message = [
+          "📢 NEW OPEN VACANCY IN ETHIOPIA:",
+          "",
+          `💼 ${title}`,
+          "",
+          `🔗 Apply & Details: ${link}`,
+          "",
+          "📄 Gita hojii kanaaf CV fi Application Letter (100% ATS-Approved) Afaan Oromoo, አማርኛ fi English dhaan daqiiqaa 1 keessatti qopheeffachuuf as tuqaa:",
+          `👉 ${FASTCV_URL}`
+        ].join("\n");
 
         const fbRes = await fetch(`https://facebook.com{PAGE_ID}/feed`, {
           method: "POST",
@@ -69,28 +119,22 @@ async function run() {
           console.log("✅ Maxxanfameera:", title);
           posted.push(link);
           newJobsPosted++;
-          // Facebook Spam Protection (5 seconds delay)
           await new Promise(r => setTimeout(r, 5000));
         } else {
           console.error("❌ Dogoggora Facebook API:", fbData);
         }
 
-        // Yeroo tokko yeroo ka'u maxxansa 4 ol akka hin baasne eega (daqiiqaa 15 booda itti fufa)
-        if (newJobsPosted >= 4) break;
+        // Yeroo tokko yeroo ka'u maxxansa 5 baasa; hafan daqiiqaa 15 booda itti fufa
+        if (newJobsPosted >= 5) break;
       }
     } catch (err) {
       console.log("⚠️ Maddi kun yeroof hin banamne:", feedUrl);
     }
-    if (newJobsPosted >= 4) break;
+    if (newJobsPosted >= 5) break;
   }
 
-  if (newJobsPosted > 0) {
-    // Seenaa hojii 1,000 kuusuun irra deddeebi'uu dhoorka
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(posted.slice(-1000), null, 2));
-    console.log(`🎉 Walumaagalatti beeksisni haaraan ${newJobsPosted} maxxanfameera.`);
-  } else {
-    console.log("ℹ️ Yeroo ammaa beeksisni haaraan hin argamne.");
-  }
+  fs.writeFileSync(HISTORY_FILE, JSON.stringify(posted.slice(-1500), null, 2));
+  console.log(`🎉 Walumaagalatti beeksisni haaraan ${newJobsPosted} maxxanfameera.`);
 }
 
 run();
